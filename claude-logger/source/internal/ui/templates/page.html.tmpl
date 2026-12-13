@@ -1,0 +1,809 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Claude Logger</title>
+  <link rel="icon" type="image/x-icon" href="/claude-icon.ico">
+  <script>
+    // Runs before first paint so the saved theme and list width never flash.
+    // Keys and bounds must match the body script below.
+    (function () {
+      var root = document.documentElement;
+      var theme = null;
+      var width = NaN;
+      try {
+        theme = localStorage.getItem('request-logger-go.theme');
+        width = parseFloat(localStorage.getItem('request-logger-go.listWidth'));
+      } catch (e) {}
+      if (theme !== 'light' && theme !== 'dark') {
+        theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      root.dataset.theme = theme;
+      if (isFinite(width) && width >= 15 && width <= 60) {
+        root.style.setProperty('--list-w', width + '%');
+      }
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #ffffff;
+      --fg: #1f2328;
+      --muted: #656d76;
+      --border: #d0d7de;
+      --border-soft: #e6e9ed;
+      --surface: #f6f8fa;
+      --hover: #eef1f4;
+      --accent: #2563eb;
+      --selected: #dbe8ff;
+      --code-bg: #f3f5f7;
+      --link: #0a5ec2;
+      --ok-bg: #d9f2df;   --ok-fg: #146c2e;
+      --err-bg: #fbdcdc;  --err-fg: #a11a1a;
+      --neutral-bg: #e6e8eb; --neutral-fg: #444c56;
+      --meta-fg: #0b5c7a;
+      --user-bg: #eaf2ff;      --user-edge: #6c9cf0;
+      --assistant-bg: #edf7ef; --assistant-edge: #5fae74;
+      --system-bg: #fdf4e3;    --system-edge: #d9a441;
+      --tool-edge: #9b6fd1;    --tool-fg: #6b3fb0;
+      --result-fg: #16707f;
+      --think-fg: #6b7280;
+      --flash: #fff0a8;
+      --fs-sm: 12px; --fs: 14px; --fs-xl: 20px;
+      --gap: 8px; --gap-lg: 16px;
+      --topbar-h: 42px; --head-h: 34px;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #14171c;
+      --fg: #e2e6eb;
+      --muted: #9099a5;
+      --border: #363c45;
+      --border-soft: #262b33;
+      --surface: #1b1f26;
+      --hover: #232830;
+      --accent: #6b9bff;
+      --selected: #1f3357;
+      --code-bg: #1d2129;
+      --link: #7fb0ff;
+      --ok-bg: #163a22;   --ok-fg: #7fdc9a;
+      --err-bg: #4a1c1c;  --err-fg: #ff9a9a;
+      --neutral-bg: #2b3038; --neutral-fg: #b6bec9;
+      --meta-fg: #6fc3df;
+      --user-bg: #182338;      --user-edge: #4a77c9;
+      --assistant-bg: #17291d; --assistant-edge: #3f8a55;
+      --system-bg: #2b2415;    --system-edge: #b8862f;
+      --tool-edge: #8258bd;    --tool-fg: #b799ea;
+      --result-fg: #6fc3d0;
+      --think-fg: #8b93a0;
+      --flash: #5a4d12;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body { background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: var(--fs); line-height: 1.45; }
+    a { color: var(--link); }
+    h1 { font-size: var(--fs-xl); line-height: 1.25; margin: var(--gap-lg) 0 4px; overflow-wrap: anywhere; }
+    h2 { font-size: var(--fs-sm); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: var(--gap-lg) 0 var(--gap); }
+    /* Inside a long section the heading, then the open card's summary (with its
+       raw button), stay pinned under the top bar. */
+    .section-head { position: sticky; top: var(--topbar-h); z-index: 3; display: flex; align-items: center; justify-content: space-between; gap: var(--gap); height: var(--head-h); margin-top: var(--gap-lg); background: var(--bg); }
+    .section-head h2 { margin: 0; }
+    .section-fold { color: var(--muted); font-size: var(--fs-sm); }
+    .section-fold button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+    .section-fold button:hover { color: var(--fg); text-decoration: underline; }
+    p { margin: 0 0 var(--gap); }
+    dl { margin: var(--gap) 0; }
+    dt { font-family: var(--mono); font-size: var(--fs-sm); color: var(--muted); margin-top: var(--gap); }
+    dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+
+    .shell { display: flex; height: 100vh; }
+    .pane { overflow-y: auto; height: 100%; }
+    .pane-list { flex: 0 0 var(--list-w, 33.333%); min-width: 0; background: var(--surface); }
+    .pane-detail { flex: 1 1 0; min-width: 0; padding: 0 var(--gap-lg) var(--gap-lg); }
+
+    .divider { position: relative; z-index: 3; flex: 0 0 1px; background: var(--border); cursor: col-resize; touch-action: none; }
+    .divider::before { content: ""; position: absolute; top: 0; bottom: 0; left: -4px; right: -4px; }
+    .divider:hover, .dragging .divider { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .dragging { cursor: col-resize; user-select: none; }
+
+    .toolbar { position: sticky; top: 0; z-index: 1; display: flex; gap: var(--gap); padding: var(--gap) 12px; background: var(--surface); border-bottom: 1px solid var(--border); }
+    .toolbar button, .controls button { padding: 4px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: var(--fs-sm); cursor: pointer; }
+    .toolbar button:hover, .controls button:hover { background: var(--hover); }
+    #btn-clear { color: var(--err-fg); }
+    .empty { padding: var(--gap) 12px; color: var(--muted); }
+
+    .rows { list-style: none; margin: 0; padding: 0; }
+    .row { display: block; padding: 6px 12px; color: inherit; text-decoration: none; border-bottom: 1px solid var(--border-soft); box-shadow: inset 3px 0 0 transparent; }
+    .row:hover { background: var(--hover); }
+    .row[aria-current="page"] { background: var(--selected); box-shadow: inset 3px 0 0 var(--accent); }
+    .row-title { display: block; }
+    .row-time { color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+    .row-model { font-weight: 600; margin-left: var(--gap); }
+    .row-meta { display: block; margin-left: var(--gap-lg); color: var(--meta-fg); font-size: var(--fs-sm); }
+    .row-tokens { margin-left: var(--gap); }
+    .badge { display: inline-block; margin-left: var(--gap); padding: 0 8px; border-radius: 10px; font-size: var(--fs-sm); font-weight: 600; }
+    .badge-ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .badge-error { background: var(--err-bg); color: var(--err-fg); }
+    .badge-neutral { background: var(--neutral-bg); color: var(--neutral-fg); }
+
+    .topbar { position: sticky; top: 0; z-index: 5; box-sizing: border-box; height: var(--topbar-h); display: flex; align-items: flex-end; justify-content: space-between; gap: var(--gap); margin: 0 calc(-1 * var(--gap-lg)); padding: var(--gap) var(--gap-lg) 0; background: var(--bg); border-bottom: 1px solid var(--border); }
+    .tabs { display: flex; gap: 4px; }
+    .controls { display: flex; gap: var(--gap); margin-left: auto; padding-bottom: 6px; }
+    :root[data-theme="dark"] .to-dark, :root:not([data-theme="dark"]) .to-light { display: none; }
+    .tab { padding: 6px 14px; border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0; background: none; color: var(--muted); font: inherit; cursor: pointer; }
+    .tab:hover { background: var(--hover); color: var(--fg); }
+    .tab[aria-selected="true"] { background: var(--bg); color: var(--fg); border-color: var(--border); font-weight: 600; margin-bottom: -1px; box-shadow: inset 0 2px 0 var(--accent); }
+    .tab-panel[hidden] { display: none; }
+
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    pre.json { font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.5; margin: var(--gap) 0; padding: var(--gap) 12px; background: var(--code-bg); border: 1px solid var(--border-soft); border-radius: 6px; }
+    .raw { font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.5; margin: var(--gap-lg) 0; }
+    .rl { position: relative; padding-left: 1.6em; min-height: 1.5em; content-visibility: auto; contain-intrinsic-size: auto 1.5em; }
+    .rl[hidden] { display: none; }
+    /* While a jump measures the page, every row renders once, so `auto` remembers
+       its real height instead of the one-line estimate. */
+    .raw.measuring .rl { content-visibility: visible; }
+    .gutter { position: absolute; left: 0; top: 0; width: 1.6em; text-align: center; color: var(--muted); user-select: none; }
+    .rl.foldable > .gutter { cursor: pointer; }
+    .rl.foldable > .gutter:hover { color: var(--fg); }
+    .rl.foldable > .gutter::before { content: "\25BE"; }
+    .rl.folded > .gutter::before { content: "\25B8"; }
+    .rl.folded > .lt::after { content: " \2026 " attr(data-sum); color: var(--muted); font-style: italic; user-select: none; }
+
+    .raw-btn { float: right; margin-left: var(--gap); padding: 0 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--link); font: inherit; font-size: var(--fs-sm); font-weight: 400; cursor: pointer; }
+    .raw-btn:hover { background: var(--hover); }
+    dt .raw-btn { float: none; margin-left: var(--gap); }
+    .rl { transition: background-color 0.8s ease-out; }
+    .rl.jump { background: var(--flash); transition: none; }
+
+    .line { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.45em; line-height: 1.45; }
+    .line.heading { font-weight: 700; margin-top: 0.8em; margin-bottom: 0.2em; }
+    .block { margin: var(--gap) 0; }
+    .block-thinking { color: var(--think-fg); font-style: italic; }
+    .block-tool-use > .block-label { color: var(--tool-fg); }
+    .block-tool-result > .block-label { color: var(--result-fg); }
+    .block-tool-error > .block-label { color: var(--err-fg); }
+    .block-label { font-family: var(--mono); font-size: var(--fs-sm); font-weight: 700; }
+    .rule { display: flex; align-items: center; gap: var(--gap); margin: var(--gap-lg) 0; color: var(--muted); font-size: var(--fs-sm); text-transform: uppercase; letter-spacing: 0.06em; }
+    .rule::before, .rule::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+    .block-image { color: var(--muted); font-style: italic; }
+
+    .card { border: 1px solid var(--border); border-left-width: 4px; border-radius: 6px; margin: var(--gap) 0; padding: 0 12px 4px; --card-bg: var(--surface); background: var(--card-bg); }
+    .card > summary { position: sticky; top: calc(var(--topbar-h) + var(--head-h)); z-index: 2; background: var(--card-bg); box-shadow: 0 4px 0 var(--card-bg); cursor: pointer; font-weight: 600; padding: 6px 0; }
+    .card[open] > summary { border-bottom: 1px solid var(--border-soft); margin-bottom: 4px; }
+    .meta-card { border-left-color: var(--border); }
+    .tokens .sub { margin-left: var(--gap-lg); }
+    .tokens .total { font-weight: 600; color: var(--fg); }
+    .system-card { --card-bg: var(--system-bg); border-left-color: var(--system-edge); }
+    .tool-card { border-left-color: var(--tool-edge); }
+    .msg-user { --card-bg: var(--user-bg); border-left-color: var(--user-edge); }
+    .msg-assistant { --card-bg: var(--assistant-bg); border-left-color: var(--assistant-edge); }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <nav class="pane pane-list">
+      <div class="toolbar">
+        <button id="btn-refresh" type="button">Refresh</button>
+        <button id="btn-clear" type="button">Clear</button>
+        <button id="btn-archive" type="button">Archive</button>
+      </div>
+
+      {{if not .Captures}}
+        <p class="empty">No captures yet.</p>
+      {{else}}
+        <ul class="rows">
+          {{range .Captures}}
+            <li>
+              <a class="row" href="/captures/{{.ID}}"{{if eq .ID $.SelectedID}} aria-current="page"{{end}}>
+                <span class="row-title"><span class="row-time">{{.LocalTime}}</span><span class="row-model">{{.Meta.Model}}</span></span>
+                <span class="row-meta"><span class="row-endpoint">{{.Meta.Endpoint}}</span>{{with .Tokens}}<span class="row-tokens">{{compactTokens .TotalContext}} tok</span>{{end}}<span class="badge {{.BadgeClass}}">{{.Meta.StatusCode}}</span></span>
+              </a>
+            </li>
+          {{end}}
+        </ul>
+      {{end}}
+    </nav>
+
+    <div class="divider" id="divider" role="separator" aria-orientation="vertical" title="Drag to resize, double-click to reset"></div>
+
+    <main class="pane pane-detail">
+      <header class="topbar">
+        {{with .Selected}}
+          <div class="tabs" role="tablist">
+            <button class="tab" id="tab-formatted" type="button" role="tab" data-tab="formatted" aria-controls="panel-formatted" aria-selected="true">Formatted</button>
+            <button class="tab" id="tab-raw-request" type="button" role="tab" data-tab="raw-request" data-url="/captures/{{.ID}}/raw/request" aria-controls="panel-raw-request" aria-selected="false">Raw request</button>
+            <button class="tab" id="tab-raw-response" type="button" role="tab" data-tab="raw-response" data-url="/captures/{{.ID}}/raw/response" aria-controls="panel-raw-response" aria-selected="false">Raw response</button>
+          </div>
+        {{end}}
+        <div class="controls">
+          {{with .Selected}}
+            <button id="btn-collapse-all" type="button">Collapse all</button>
+            <button id="btn-expand-all" type="button">Expand all</button>
+          {{end}}
+          <button id="btn-theme" type="button" title="Switch theme"><span class="to-dark">Dark</span><span class="to-light">Light</span></button>
+        </div>
+      </header>
+      {{with .Selected}}
+        <article>
+          <div class="tab-panel" id="panel-formatted" role="tabpanel" aria-labelledby="tab-formatted">{{template "detail" .}}</div>
+          <div class="tab-panel" id="panel-raw-request" role="tabpanel" aria-labelledby="tab-raw-request" hidden><pre class="raw"></pre></div>
+          <div class="tab-panel" id="panel-raw-response" role="tabpanel" aria-labelledby="tab-raw-response" hidden><pre class="raw"></pre></div>
+        </article>
+      {{end}}
+    </main>
+  </div>
+
+  <script>
+    var THEME_KEY = 'request-logger-go.theme';
+    var WIDTH_KEY = 'request-logger-go.listWidth';
+    var MIN_WIDTH = 15, MAX_WIDTH = 60;
+    var root = document.documentElement;
+
+    // Delegated: the button sits in the detail pane, which navigation replaces.
+    document.addEventListener('click', function (e) {
+      if (!e.target.closest('#btn-theme')) { return; }
+      var next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+      root.dataset.theme = next;
+      try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+    });
+
+    var divider = document.getElementById('divider');
+    var dragWidth = null;
+
+    function widthAt(clientX) {
+      var pct = clientX / window.innerWidth * 100;
+      return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, pct));
+    }
+
+    divider.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) { return; }
+      e.preventDefault();
+      divider.setPointerCapture(e.pointerId);
+      root.classList.add('dragging');
+    });
+    divider.addEventListener('pointermove', function (e) {
+      if (!divider.hasPointerCapture(e.pointerId)) { return; }
+      dragWidth = widthAt(e.clientX);
+      root.style.setProperty('--list-w', dragWidth + '%');
+    });
+    // Fires after pointerup and pointercancel alike, so the drag always ends cleanly.
+    divider.addEventListener('lostpointercapture', function () {
+      root.classList.remove('dragging');
+      if (dragWidth !== null) {
+        try { localStorage.setItem(WIDTH_KEY, String(dragWidth)); } catch (e) {}
+        dragWidth = null;
+      }
+    });
+    divider.addEventListener('dblclick', function () {
+      root.style.removeProperty('--list-w');
+      try { localStorage.removeItem(WIDTH_KEY); } catch (e) {}
+    });
+
+    // Navigating and refreshing swap parts of the page in place, so the list keeps
+    // its scroll position. Any failure falls back to a normal page load.
+    var listPane = document.querySelector('.pane-list');
+    var detailPane = document.querySelector('.pane-detail');
+    var loadToken = 0;
+
+    function fetchPage(url) {
+      return fetch(url).then(function (r) {
+        if (!r.ok) { throw new Error(r.status); }
+        return r.text();
+      }).then(function (text) {
+        return new DOMParser().parseFromString(text, 'text/html');
+      });
+    }
+
+    // Replaces the detail pane and re-runs the capture scripts, which only
+    // exist on a page with a selected capture.
+    function swapDetail(doc) {
+      detailPane.innerHTML = doc.querySelector('.pane-detail').innerHTML;
+      detailPane.scrollTop = 0;
+      Array.prototype.forEach.call(document.querySelectorAll('script[data-capture]'), function (old) {
+        old.remove();
+      });
+      Array.prototype.forEach.call(doc.querySelectorAll('script[data-capture]'), function (src) {
+        var script = document.createElement('script');
+        script.dataset.capture = '';
+        script.textContent = src.textContent;
+        document.body.appendChild(script);
+      });
+    }
+
+    // Replaces everything in the list except the toolbar.
+    function swapList(doc) {
+      var scroll = listPane.scrollTop;
+      var toolbar = listPane.querySelector('.toolbar');
+      while (toolbar.nextSibling) { listPane.removeChild(toolbar.nextSibling); }
+      for (var n = doc.querySelector('.pane-list .toolbar').nextSibling; n; n = n.nextSibling) {
+        listPane.appendChild(document.importNode(n, true));
+      }
+      listPane.scrollTop = scroll;
+    }
+
+    function markCurrent(path) {
+      Array.prototype.forEach.call(listPane.querySelectorAll('a.row'), function (row) {
+        if (row.pathname === path) { row.setAttribute('aria-current', 'page'); }
+        else { row.removeAttribute('aria-current'); }
+      });
+    }
+
+    function show(url, push) {
+      var token = ++loadToken;
+      fetchPage(url).then(function (doc) {
+        if (token !== loadToken) { return; }
+        swapDetail(doc);
+        var target = new URL(url, location.href);
+        markCurrent(target.pathname);
+        if (push) { history.pushState(null, '', target.pathname); }
+      }).catch(function () {
+        location.href = url;
+      });
+    }
+
+    listPane.addEventListener('click', function (e) {
+      var row = e.target.closest('a.row');
+      if (!row || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) { return; }
+      e.preventDefault();
+      show(row.href, true);
+    });
+    window.addEventListener('popstate', function () { show(location.href, false); });
+
+    document.getElementById('btn-refresh').addEventListener('click', function () {
+      fetchPage(location.href).then(swapList).catch(function () { location.reload(); });
+    });
+
+    document.getElementById('btn-clear').addEventListener('click', function () {
+      if (!confirm('Delete all captures in the logs directory? This cannot be undone.')) {
+        return;
+      }
+      fetch('/actions/clear', { method: 'POST' }).then(function (r) {
+        if (r.ok) {
+          location.href = '/';
+        } else {
+          alert('Failed to clear captures.');
+        }
+      });
+    });
+
+    document.getElementById('btn-archive').addEventListener('click', function () {
+      fetch('/actions/archive', { method: 'POST' }).then(function (r) {
+        if (r.ok) {
+          location.href = '/';
+        } else {
+          alert('Failed to archive captures.');
+        }
+      });
+    });
+  </script>
+  {{with .Selected}}
+  <script data-capture>
+    // Foldable raw JSON. Rendering only wraps each recorded line in a row with
+    // a gutter; the text itself is never changed.
+    var RawFold = (function () {
+      // Finds every object or array that spans several lines. Stream payloads
+      // (`data: {...}`) are scanned on their own; any other line outside a
+      // payload is plain text.
+      function findRegions(lines) {
+        var regions = [];
+        var stack = [];
+        lines.forEach(function (line, i) {
+          if (stack.length && (line.trim() === '' || /^(event|data):/.test(line))) {
+            stack = []; // unbalanced payload: give up on it
+          }
+          var from = 0;
+          if (!stack.length) {
+            if (line.indexOf('data:') === 0) { from = 5; }
+            else if (!/^\s*[{[]/.test(line)) { return; }
+          }
+          var inString = false, escaped = false;
+          for (var c = from; c < line.length; c++) {
+            var ch = line.charAt(c);
+            var top = stack[stack.length - 1];
+            if (inString) {
+              if (escaped) { escaped = false; }
+              else if (ch === '\\') { escaped = true; }
+              else if (ch === '"') { inString = false; }
+            } else if (ch === '{' || ch === '[') {
+              if (top) { top.filled = true; }
+              stack.push({ start: i, kind: ch, commas: 0, filled: false });
+            } else if (ch === '}' || ch === ']') {
+              var done = stack.pop();
+              if (done && i - done.start > 1) {
+                regions.push({ start: done.start, end: i, kind: done.kind, count: done.filled ? done.commas + 1 : 0 });
+              }
+            } else if (ch === ',') {
+              if (top) { top.commas++; }
+            } else if (ch > ' ') {
+              if (top) { top.filled = true; }
+              if (ch === '"') { inString = true; }
+            }
+          }
+        });
+        return regions;
+      }
+
+      function summary(r) {
+        var noun = r.kind === '{' ? 'key' : 'item';
+        return r.count + ' ' + noun + (r.count === 1 ? '' : 's');
+      }
+
+      function render(pre, text) {
+        var lines = text.split('\n');
+        if (lines.length && lines[lines.length - 1] === '') { lines.pop(); }
+
+        var regionAt = {};
+        findRegions(lines).forEach(function (r) {
+          var existing = regionAt[r.start];
+          if (!existing || r.end >= existing.end) { regionAt[r.start] = r; }
+        });
+
+        var rows = [];
+        var frag = document.createDocumentFragment();
+        lines.forEach(function (line, i) {
+          var row = document.createElement('div');
+          var r = regionAt[i];
+          row.className = r ? 'rl foldable' : 'rl';
+          if (r) {
+            // Only foldable rows need a gutter and a span to hang the summary on.
+            row.dataset.i = i;
+            var gutter = document.createElement('span');
+            gutter.className = 'gutter';
+            var body = document.createElement('span');
+            body.className = 'lt';
+            body.dataset.sum = summary(r);
+            body.textContent = line;
+            row.appendChild(gutter);
+            row.appendChild(body);
+          } else if (line === '') {
+            // An empty block adds no newline when copied; a <br> does.
+            row.appendChild(document.createElement('br'));
+          } else {
+            row.textContent = line;
+          }
+          rows.push(row);
+          frag.appendChild(row);
+        });
+        pre.textContent = '';
+        pre.appendChild(frag);
+
+        function hideInside(r) {
+          for (var k = r.start + 1; k < r.end; k++) { rows[k].hidden = true; }
+        }
+
+        // Shows rows from..to, keeping folded regions inside them hidden.
+        function reveal(from, to) {
+          for (var j = from; j <= to;) {
+            rows[j].hidden = false;
+            var r = regionAt[j];
+            if (r && r.folded) {
+              hideInside(r);
+              j = r.end;
+            } else {
+              j++;
+            }
+          }
+        }
+
+        function setFolded(r, folded) {
+          r.folded = folded;
+          rows[r.start].classList.toggle('folded', folded);
+        }
+
+        function toggle(i) {
+          var r = regionAt[i];
+          setFolded(r, !r.folded);
+          if (r.folded) {
+            hideInside(r);
+          } else {
+            reveal(r.start + 1, r.end - 1);
+          }
+        }
+
+        pre.addEventListener('click', function (e) {
+          var gutter = e.target.closest('.rl.foldable > .gutter');
+          if (gutter) { toggle(Number(gutter.parentNode.dataset.i)); }
+        });
+
+        return {
+          // Unfolds whatever hides the 0-based line, then scrolls to it and
+          // flashes it. Regions that don't contain it keep their fold state.
+          reveal: function (i) {
+            Object.keys(regionAt).forEach(function (k) {
+              var r = regionAt[k];
+              if (r.start < i && i < r.end) { setFolded(r, false); }
+            });
+            reveal(0, rows.length - 1);
+            var row = rows[i];
+            if (!row) { return; }
+            // Rows that have never rendered are estimated at one line, so a
+            // scroll aimed at them would land far off.
+            pre.classList.add('measuring');
+            row.scrollIntoView({ block: 'center' });
+            // Sizes are remembered at the next frame, so wait for one before
+            // letting rows skip rendering again.
+            requestAnimationFrame(function () {
+              requestAnimationFrame(function () { pre.classList.remove('measuring'); });
+            });
+            row.classList.add('jump');
+            setTimeout(function () { row.classList.remove('jump'); }, 1200);
+          },
+          setAllFolded: function (folded) {
+            Object.keys(regionAt).forEach(function (i) { setFolded(regionAt[i], folded); });
+            reveal(0, rows.length - 1);
+          }
+        };
+      }
+
+      return { render: render };
+    })();
+  </script>
+  <script data-capture>
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab'));
+    var TAB_KEY = 'request-logger-go.tab';
+
+    function selectTab(name) {
+      tabs.forEach(function (tab) {
+        var on = tab.dataset.tab === name;
+        tab.setAttribute('aria-selected', on ? 'true' : 'false');
+        var panel = document.getElementById('panel-' + tab.dataset.tab);
+        panel.hidden = !on;
+        if (on && tab.dataset.url && !panel.loading) {
+          panel.loading = fetch(tab.dataset.url).then(function (r) {
+            if (!r.ok) { throw new Error(r.status); }
+            return r.text();
+          }).then(function (text) {
+            panel.fold = RawFold.render(panel.querySelector('pre'), text);
+          }).catch(function () {
+            panel.loading = null;
+            panel.querySelector('pre').textContent = 'Failed to load.';
+          });
+        }
+      });
+    }
+
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        try { localStorage.setItem(TAB_KEY, tab.dataset.tab); } catch (e) {}
+        selectTab(tab.dataset.tab);
+      });
+    });
+
+    function setOpen(container, open) {
+      container.querySelectorAll('details.card').forEach(function (d) { d.open = open; });
+    }
+
+    // "raw" buttons: switch to the raw tab, then (for the request) go to the line.
+    function jumpToRaw(btn) {
+      var name = btn.dataset.rawTab;
+      selectTab(name);
+      var panel = document.getElementById('panel-' + name);
+      var line = Number(btn.dataset.rawLine);
+      Promise.resolve(panel.loading).then(function () {
+        if (btn.dataset.rawLine && panel.fold) {
+          panel.fold.reveal(line - 1);
+        } else {
+          document.querySelector('.pane-detail').scrollTop = 0;
+        }
+      });
+    }
+
+    document.getElementById('panel-formatted').addEventListener('click', function (e) {
+      var raw = e.target.closest('.raw-btn');
+      if (raw) {
+        e.preventDefault(); // the button sits in a <summary>; don't fold the card
+        jumpToRaw(raw);
+        return;
+      }
+      var summary = e.target.closest('summary');
+      if (summary) {
+        var card = summary.parentNode;
+        // Runs before the browser toggles the card, so open means it is closing.
+        if (card.open) {
+          requestAnimationFrame(function () {
+            // The heading may have scrolled away with a short section, so
+            // measure where it pins rather than where it is.
+            var head = card.closest('section').querySelector('.section-head');
+            keepInView(card, topbarBottom() + head.offsetHeight);
+          });
+        }
+        return;
+      }
+      var btn = e.target.closest('[data-fold]');
+      if (!btn) { return; }
+      var section = btn.closest('section');
+      var collapse = btn.dataset.fold === 'collapse';
+      setOpen(section, !collapse);
+      if (collapse) { keepInView(section, topbarBottom()); }
+    });
+
+    function pane() { return document.querySelector('.pane-detail'); }
+    function topbarBottom() { return pane().querySelector('.topbar').getBoundingClientRect().bottom; }
+
+    // Collapsing from a pinned heading, part-way down something tall, shrinks
+    // the content under the viewport and leaves it far past the end of it.
+    // If the element's top is above the pinned area, bring it back to just under.
+    function keepInView(el, pinnedBottom) {
+      var top = el.getBoundingClientRect().top - pinnedBottom;
+      if (top < 0) { pane().scrollTop += top; }
+    }
+
+    // Acts on the active tab: cards on Formatted, JSON nodes on a raw tab.
+    function foldAll(open) {
+      var active = tabs.filter(function (t) { return t.getAttribute('aria-selected') === 'true'; })[0];
+      if (!active) { return; }
+      var panel = document.getElementById('panel-' + active.dataset.tab);
+      if (active.dataset.tab === 'formatted') {
+        setOpen(panel, open);
+      } else if (panel.fold) {
+        panel.fold.setAllFolded(!open);
+      }
+    }
+    document.getElementById('btn-collapse-all').addEventListener('click', function () { foldAll(false); });
+    document.getElementById('btn-expand-all').addEventListener('click', function () { foldAll(true); });
+
+    var remembered = null;
+    try { remembered = localStorage.getItem(TAB_KEY); } catch (e) {}
+    if (remembered && tabs.some(function (t) { return t.dataset.tab === remembered; })) {
+      selectTab(remembered);
+    }
+  </script>
+  {{end}}
+</body>
+</html>
+
+{{define "detail"}}
+  <h1>{{.Doc.Meta.Model}} — {{.Doc.Meta.Endpoint}} — {{.Doc.Meta.StatusCode}}</h1>
+  <p>{{.Doc.Meta.Timestamp}}</p>
+
+  {{if or .Doc.Params .Doc.Tokens .Doc.Headers}}
+    <section>
+      {{template "sectionHead" "Metadata"}}
+      {{if .Doc.Params}}
+        <details class="card meta-card">
+          <summary>Params</summary>
+          <dl>
+            {{range $key, $value := .Doc.Params}}
+              <dt>{{$key}}{{template "rawBtn" ($.Raw.Param $key)}}</dt>
+              <dd><pre class="json">{{displayJSON $value}}</pre></dd>
+            {{end}}
+          </dl>
+        </details>
+      {{end}}
+      {{with .Doc.Tokens}}
+        <details class="card meta-card">
+          <summary>Tokens{{template "rawResponseBtn"}}</summary>
+          <dl class="tokens">
+            <dt>Input</dt>
+            <dd>{{groupThousands .Input}}</dd>
+            <dt>Cache read</dt>
+            <dd>{{groupThousands .CacheRead}}</dd>
+            <dt>Cache write</dt>
+            <dd>{{groupThousands .CacheWrite}}</dd>
+            {{with .CacheWriteSplit}}
+              <dt class="sub">5 min</dt>
+              <dd class="sub">{{groupThousands .FiveMin}}</dd>
+              <dt class="sub">1 hour</dt>
+              <dd class="sub">{{groupThousands .OneHour}}</dd>
+            {{end}}
+            <dt>Output</dt>
+            <dd>{{groupThousands .Output}}</dd>
+            {{if .OutputDetails}}
+              <dt class="sub">Output written</dt>
+              <dd class="sub">{{groupThousands .OutputKept}}</dd>
+              <dt class="sub">Thinking (this turn only)</dt>
+              <dd class="sub">{{groupThousands .OutputDetails.Thinking}}</dd>
+            {{end}}
+            <dt class="total">Total context</dt>
+            <dd class="total">{{groupThousands .TotalContext}}</dd>
+          </dl>
+        </details>
+      {{end}}
+      {{if .Doc.Headers}}
+        <details class="card meta-card">
+          <summary>Headers</summary>
+          <dl>
+            {{range $key, $value := .Doc.Headers}}
+              <dt>{{$key}}</dt>
+              <dd>{{$value}}</dd>
+            {{end}}
+          </dl>
+        </details>
+      {{end}}
+    </section>
+  {{end}}
+
+  <div class="rule rule-input" role="separator"><span>model input</span></div>
+
+  {{if .Doc.RawFallback}}
+    <section>
+      <h2>Raw fallback</h2>
+      <p>{{.Doc.RawFallback.Reason}}</p>
+    </section>
+  {{end}}
+
+  {{if .Doc.System}}
+    <section>
+      {{template "sectionHead" "System"}}
+      {{range $i, $b := .Doc.System}}
+        <details class="card system-card">
+          <summary>System block {{$i}}{{template "rawBtn" ($.Raw.System $i)}}</summary>
+          {{template "block" $b}}
+        </details>
+      {{end}}
+    </section>
+  {{end}}
+
+  {{if .Doc.Tools}}
+    <section>
+      {{template "sectionHead" "Tools"}}
+      {{range $i, $t := toolViews .Doc.Tools}}
+        <details class="card tool-card">
+          <summary>{{.Name}}{{template "rawBtn" ($.Raw.Tool $i)}}</summary>
+          {{if .Description}}<div class="block block-text tool-description">{{template "text" .Description}}</div>{{end}}
+          {{if .Schema}}<pre class="json tool-schema">{{.Schema}}</pre>{{end}}
+          {{if .Extra}}<pre class="json tool-extra">{{.Extra}}</pre>{{end}}
+        </details>
+      {{end}}
+    </section>
+  {{end}}
+
+  {{if .Doc.Messages}}
+    <section>
+      {{template "sectionHead" "Messages"}}
+      {{range $i, $m := .Doc.Messages}}
+        <details class="card msg msg-{{$m.Role}}">
+          <summary>{{$i}}: {{$m.Role}}{{template "rawBtn" ($.Raw.Message $i)}}</summary>
+          {{template "blocks" $m.Content}}
+        </details>
+      {{end}}
+    </section>
+  {{end}}
+
+  {{if .Doc.Response}}
+    <div class="rule rule-output" role="separator"><span>model output</span></div>
+    <section>
+      {{template "sectionHead" "Response"}}
+      <details class="card msg msg-{{.Doc.Response.Role}}">
+        <summary>{{.Doc.Response.Role}} ({{.Doc.Response.StopReason}}){{template "rawResponseBtn"}}</summary>
+        {{template "blocks" .Doc.Response.Content}}
+      </details>
+    </section>
+  {{end}}
+{{end}}
+
+{{define "sectionHead"}}<div class="section-head"><h2>{{.}}</h2><span class="section-fold"><button type="button" data-fold="collapse">collapse</button> &middot; <button type="button" data-fold="expand">expand</button></span></div>{{end}}
+
+{{define "rawResponseBtn"}} <button type="button" class="raw-btn" data-raw-tab="raw-response" title="Show in Raw response">raw</button>{{end}}
+{{define "rawBtn"}}{{if .}} <button type="button" class="raw-btn" data-raw-tab="raw-request" data-raw-line="{{.}}" title="Show in Raw request">raw</button>{{end}}{{end}}
+
+{{define "text"}}{{range textLines .}}<div class="line{{if .Heading}} heading{{end}}">{{.Text}}</div>{{end}}{{end}}
+
+{{define "blocks"}}
+  {{range .}}{{template "block" .}}{{end}}
+{{end}}
+
+{{define "block"}}
+  {{if eq .Type "text"}}
+    <div class="block block-text">{{template "text" .Text}}</div>
+  {{else if eq .Type "thinking"}}
+    <div class="block block-thinking">{{if .Thinking}}{{template "text" .Thinking}}{{else}}(thinking not recorded){{end}}</div>
+  {{else if eq .Type "tool_use"}}
+    <div class="block block-tool-use">
+      <strong class="block-label">tool_use: {{.Name}}</strong>
+      <pre class="json">{{displayJSON .Input}}</pre>
+    </div>
+  {{else if eq .Type "tool_result"}}
+    <div class="block block-tool-result{{if .IsError}} block-tool-error{{end}}">
+      <strong class="block-label">tool_result{{if .IsError}} (error){{end}}</strong>
+      {{template "blocks" .Content}}
+    </div>
+  {{else if eq .Type "image"}}
+    <p class="block block-image">image ({{.MediaType}}, {{.ByteCount}} bytes)</p>
+  {{else}}
+    <pre class="json block block-raw">{{displayJSON .Raw}}</pre>
+  {{end}}
+{{end}}
